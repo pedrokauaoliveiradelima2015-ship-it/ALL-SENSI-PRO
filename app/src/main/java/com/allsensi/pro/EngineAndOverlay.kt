@@ -477,4 +477,4 @@ class DragonOverlayService : Service() {
             if (!primary) setStroke(2, Color.parseColor("#5C310C"))
             cornerRadius = 18f
         }
-        setOn
+        setOnClickListener { onClick() }
