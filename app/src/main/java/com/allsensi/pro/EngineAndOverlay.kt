@@ -151,9 +151,7 @@ class CrosshairOverlayView(context: Context) : View(context) {
             }
         }
     }
-}
-
-class DragonOverlayService : Service() {
+}class DragonOverlayService : Service() {
 
     companion object {
         const val ACTION_TEST_DRAGON = "com.allsensi.pro.TEST_DRAGON"
@@ -470,9 +468,7 @@ class DragonOverlayService : Service() {
         panelOpen = true
         wm.addView(panelView, p)
         updateHudText()
-    }
-
-    private fun applyPointerSpeed(speed: Int) {
+    }    private fun applyPointerSpeed(speed: Int) {
         if (Settings.System.canWrite(this)) {
             runCatching { Settings.System.putInt(contentResolver, "pointer_speed", speed) }
         }
@@ -486,7 +482,7 @@ class DragonOverlayService : Service() {
             panelLogTxt?.text = "❌ Conecte o Shizuku no app primeiro!"
             return
         }
-        ShizukuBridge.runAsyn        ShizukuBridge.runAsync(cmd) { onOk() }
+        ShizukuBridge.runAsync(cmd) { onOk() }
     }
 
     private fun secTitle(t: String) = TextView(this).apply {
