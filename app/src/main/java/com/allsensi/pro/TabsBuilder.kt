@@ -36,6 +36,8 @@ internal fun MainActivity.buildTurboTab(): View {
             startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
         })
         addView(btn("4. Conectar Shizuku (Depuração)", true) {
+            ShizukuBridge.connectOrRequest(context)
+        })
             if (!Shizuku.pingBinder()) {
                 Toast.makeText(context, "Abra o app Shizuku e inicie a Depuração sem Fio!", Toast.LENGTH_LONG).show()
             } else if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
