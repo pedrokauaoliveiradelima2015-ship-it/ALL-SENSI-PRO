@@ -5,14 +5,21 @@ import android.app.*
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.*
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.os.*
+import android.provider.Settings
 import android.view.*
 import android.view.animation.DecelerateInterpolator
 import android.widget.*
 import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.*
+import rikka.shizuku.Shizuku
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.system.exitProcess
@@ -35,6 +42,77 @@ class ShizukuShellService : IShizukuEngine.Stub() {
     }
 }
 
+object ShizukuBridge {
+    private var initialized = false
+    private var shellService: IShizukuEngine? = null
+    private lateinit var args: Shizuku.UserServiceArgs
+    private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    var onStatusChange: (() -> Unit)? = null
+
+    private val conn = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            shellService = IShizukuEngine.Stub.asInterface(service)
+            mainHandler.post { onStatusChange?.invoke() }
+        }
+        override fun onServiceDisconnected(name: ComponentName?) {
+            shellService = null
+            mainHandler.post { onStatusChange?.invoke() }
+        }
+    }
+
+    private val binderListener = Shizuku.OnBinderReceivedListener {
+        if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+            Shizuku.bindUserService(args, conn)
+        }
+    }
+
+    private val permListener = Shizuku.OnRequestPermissionResultListener { code, res ->
+        if (code == 1001 && res == PackageManager.PERMISSION_GRANTED) {
+            Shizuku.bindUserService(args, conn)
+        }
+    }
+
+    fun init() {
+        if (initialized) return
+        initialized = true
+        args = Shizuku.UserServiceArgs(
+            ComponentName(BuildConfig.APPLICATION_ID, ShizukuShellService::class.java.name)
+        ).daemon(false).processNameSuffix("shizuku_shell")
+            .debuggable(BuildConfig.DEBUG).version(BuildConfig.VERSION_CODE)
+        Shizuku.addBinderReceivedListenerSticky(binderListener)
+        Shizuku.addRequestPermissionResultListener(permListener)
+        if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+            Shizuku.bindUserService(args, conn)
+        }
+    }
+
+    fun isReady(): Boolean =
+        Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED && shellService != null
+
+    fun connectOrRequest(context: Context) {
+        init()
+        if (!Shizuku.pingBinder()) {
+            Toast.makeText(context, "Abra o app Shizuku e ative a Depuração sem Fio!", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+            Shizuku.requestPermission(1001)
+        } else {
+            Shizuku.bindUserService(args, conn)
+            Toast.makeText(context, "Shizuku conectado!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun runAsync(cmd: String, onDone: (String) -> Unit) {
+        ioScope.launch {
+            val svc = shellService
+            val res = if (svc == null) "NO_SHIZUKU" else svc.runCmd(cmd)
+            mainHandler.post { onDone(res) }
+        }
+    }
+}
+
 class DragonOverlayService : Service() {
 
     companion object {
@@ -44,9 +122,15 @@ class DragonOverlayService : Service() {
 
     private lateinit var wm: WindowManager
     private var hudView: View? = null
+    private var panelView: View? = null
+    private var panelOpen = false
     private var dragonBanner: View? = null
-    private var crosshairView: View? = null
+    private var crosshairView: CrosshairOverlayView? = null
+
     private var crosshairOn = false
+    private var crosshairStyle = 0 // 0=Ponto, 1=Cruz, 2=Tática
+    private var crosshairColor = Color.parseColor("#FF6B00")
+    private var crosshairSize = 1 // 0=P, 1=M, 2=G
 
     private val handler = Handler(Looper.getMainLooper())
     private var frameCount = 0
@@ -54,6 +138,11 @@ class DragonOverlayService : Service() {
     private var currentFps = 0
     private var lastFfTrigger = 0L
     private var running = false
+    private val clockFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private val clockFullFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+
+    private var panelStatsTxt: TextView? = null
+    private var panelLogTxt: TextView? = null
 
     private val fpsCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -77,7 +166,7 @@ class DragonOverlayService : Service() {
             if (!running) return
             checkForegroundGame()
             updateHudText()
-            handler.postDelayed(this, 1600L)
+            handler.postDelayed(this, 1000L)
         }
     }
 
@@ -86,6 +175,7 @@ class DragonOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         running = true
+        ShizukuBridge.init()
         startForegroundNotif()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         showHudPill()
@@ -96,7 +186,7 @@ class DragonOverlayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> stopSelf()
-            ACTION_TEST_DRAGON -> showDragonEntrance("MODO DRAGÃO • TURBO ATIVADO")
+            ACTION_TEST_DRAGON -> showDragonEntrance("MODO DRAGÃO • PAINEL ATIVO")
         }
         return START_STICKY
     }
@@ -109,8 +199,8 @@ class DragonOverlayService : Service() {
             )
         }
         val notif = NotificationCompat.Builder(this, chId)
-            .setContentTitle("ALL SENSI PRO • Dragon HUD")
-            .setContentText("Monitorando Free Fire, FPS real e temperatura")
+            .setContentTitle("ALL SENSI PRO • Game Panel")
+            .setContentText("Toque na bolinha flutuante para abrir o painel dentro do jogo")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .build()
         if (Build.VERSION.SDK_INT >= 34) {
@@ -123,7 +213,7 @@ class DragonOverlayService : Service() {
     private fun checkForegroundGame() {
         val usm = getSystemService(USAGE_STATS_SERVICE) as? UsageStatsManager ?: return
         val now = System.currentTimeMillis()
-        val events = runCatching { usm.queryEvents(now - 2500L, now) }.getOrNull() ?: return
+        val events = runCatching { usm.queryEvents(now - 2200L, now) }.getOrNull() ?: return
         val ev = UsageEvents.Event()
         var topPkg = ""
         while (events.hasNextEvent()) {
@@ -135,8 +225,8 @@ class DragonOverlayService : Service() {
         }
         if ((topPkg == "com.dts.freefireth" || topPkg == "com.dts.freefiremax") && now - lastFfTrigger > 25000L) {
             lastFfTrigger = now
-            val label = if (topPkg.endsWith("max")) "FREE FIRE MAX DETECTADO" else "FREE FIRE DETECTADO"
-            showDragonEntrance("🐉 $label • TURBO ON")
+            val label = if (topPkg.endsWith("max")) "FREE FIRE MAX" else "FREE FIRE"
+            showDragonEntrance("🐉 $label • TOQUE NA BOLINHA")
         }
     }
 
@@ -145,9 +235,20 @@ class DragonOverlayService : Service() {
         return (i?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
     }
 
+    private fun getFreeRamMb(): Long {
+        val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        val mi = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        return mi.availMem / 1048576L
+    }
+
     private fun updateHudText() {
+        val now = Date()
         val temp = getTempC()
-        hudView?.findViewById<TextView>(201)?.text = "🐉 ${currentFps}FPS • %.1f°C".format(temp)
+        hudView?.findViewById<TextView>(201)?.text = "🐉 ${currentFps}FPS • ${clockFmt.format(now)}"
+        if (panelOpen) {
+            panelStatsTxt?.text = "🕒 ${clockFullFmt.format(now)}  |  ⚡ ${currentFps} FPS  |  🌡️ %.1f°C  |  RAM: ${getFreeRamMb()}MB".format(temp)
+        }
     }
 
     private fun overlayType() = if (Build.VERSION.SDK_INT >= 26)
@@ -160,51 +261,42 @@ class DragonOverlayService : Service() {
             setPadding(22, 12, 22, 12)
             gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#EB0E0E0E"))
+                setColor(Color.parseColor("#EB0D0D0D"))
                 setStroke(3, Color.parseColor("#FF6B00"))
                 cornerRadius = 48f
             }
         }
         val info = TextView(this).apply {
             id = 201
-            text = "🐉 --FPS • --°C"
+            text = "🐉 --FPS • --:--"
             setTextColor(Color.parseColor("#FF9500"))
             textSize = 12f
             setTypeface(null, Typeface.BOLD)
         }
-        val mira = TextView(this).apply {
-            text = "   🎯"
-            textSize = 15f
-            setOnClickListener { toggleCrosshair() }
-        }
-        val dragonBtn = TextView(this).apply {
-            text = "   🐉"
-            textSize = 15f
-            setOnClickListener { showDragonEntrance("🐉 MODO DRAGÃO ATIVO") }
-        }
-        val close = TextView(this).apply {
-            text = "   ✖"
-            setTextColor(Color.parseColor("#FDA4AF"))
-            textSize = 14f
-            setOnClickListener { stopSelf() }
-        }
-        box.addView(info); box.addView(mira); box.addView(dragonBtn); box.addView(close)
+        box.addView(info)
 
         val params = WindowManager.LayoutParams(-2, -2, overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24; y = 160
+            x = 24; y = 140
         }
 
         box.setOnTouchListener(object : View.OnTouchListener {
-            var ix = 0; var iy = 0; var tx = 0f; var ty = 0f
+            var ix = 0; var iy = 0; var tx = 0f; var ty = 0f; var moved = false
             override fun onTouch(v: View, e: MotionEvent): Boolean {
                 when (e.action) {
-                    MotionEvent.ACTION_DOWN -> { ix = params.x; iy = params.y; tx = e.rawX; ty = e.rawY; return false }
+                    MotionEvent.ACTION_DOWN -> {
+                        ix = params.x; iy = params.y; tx = e.rawX; ty = e.rawY; moved = false; return true
+                    }
                     MotionEvent.ACTION_MOVE -> {
-                        params.x = ix + (e.rawX - tx).toInt()
-                        params.y = iy + (e.rawY - ty).toInt()
+                        val dx = (e.rawX - tx).toInt(); val dy = (e.rawY - ty).toInt()
+                        if (kotlin.math.abs(dx) > 10 || kotlin.math.abs(dy) > 10) moved = true
+                        params.x = ix + dx; params.y = iy + dy
                         wm.updateViewLayout(box, params); return true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (!moved) togglePanel()
+                        return true
                     }
                 }
                 return false
@@ -214,144 +306,175 @@ class DragonOverlayService : Service() {
         wm.addView(hudView, params)
     }
 
-    private fun toggleCrosshair() {
-        if (crosshairOn) {
-            crosshairView?.let { runCatching { wm.removeView(it) } }
-            crosshairView = null; crosshairOn = false
-        } else {
-            val dot = TextView(this).apply {
-                text = "+"; textSize = 22f
-                setTextColor(Color.parseColor("#FF6B00"))
-                setTypeface(null, Typeface.BOLD)
-            }
-            val p = WindowManager.LayoutParams(-2, -2, overlayType(),
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-                PixelFormat.TRANSLUCENT).apply { gravity = Gravity.CENTER }
-            crosshairView = dot
-            wm.addView(crosshairView, p)
-            crosshairOn = true
-        }
+    private fun togglePanel() {
+        if (panelOpen) closePanel() else openPanel()
     }
 
-    private fun showDragonEntrance(subtitle: String) {
-        if (dragonBanner != null) return
-        val banner = DragonBannerView(this, subtitle)
+    private fun closePanel() {
+        panelView?.let { runCatching { wm.removeView(it) } }
+        panelView = null
+        panelOpen = false
+    }
+
+    private fun openPanel() {
+        if (panelView != null) return
+        val d = resources.displayMetrics.density
+        val maxH = minOf((resources.displayMetrics.heightPixels * 0.78).toInt(), (430 * d).toInt())
+        val widthPx = minOf((resources.displayMetrics.widthPixels * 0.88).toInt(), (315 * d).toInt())
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((14 * d).toInt(), (12 * d).toInt(), (14 * d).toInt(), (12 * d).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F5101010"))
+                setStroke(3, Color.parseColor("#FF6B00"))
+                cornerRadius = 32f
+            }
+        }
+
+        // Cabeçalho do Painel
+        val topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        topRow.addView(TextView(this).apply {
+            text = "🐉 PAINEL IN-GAME"; textSize = 14f; setTextColor(Color.parseColor("#FF6B00"))
+            typeface = Typeface.DEFAULT_BOLD; layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        topRow.addView(smallBtn("▼ Minimizar", false) { closePanel() })
+        topRow.addView(smallBtn("✖ Sair", false) { stopSelf() })
+        card.addView(topRow)
+
+        panelStatsTxt = TextView(this).apply {
+            textSize = 11f; setTextColor(Color.parseColor("#FFBE73")); setPadding(0, 8, 0, 8)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        card.addView(panelStatsTxt)
+
+        val scroll = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, 0, 1f) }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        // SEÇÃO 1: OTIMIZAÇÃO AO VIVO
+        body.addView(secTitle("⚡ Otimização & Memória"))
+        body.addView(rowOf(
+            smallBtn("🧹 Limpar RAM & Cache", true) {
+                val before = getFreeRamMb()
+                runPanelShizuku("am kill-all; pm trim-caches 512M") {
+                    val after = getFreeRamMb()
+                    panelLogTxt?.text = "🧹 RAM: ${before}MB -> ${after}MB livres!"
+                }
+            },
+            smallBtn("🐉 Dragão", false) { showDragonEntrance("🐉 MODO DRAGÃO ATIVO") }
+        ))
+
+        // SEÇÃO 2: GRÁFICO MINECRAFT & RESOLUÇÃO
+        body.addView(secTitle("🧱 Gráfico Minecraft & Resolução"))
+        body.addView(rowOf(
+            smallBtn("Minecraft 0.35x", true) {
+                runPanelShizuku("cmd game mode performance com.dts.freefireth; cmd game set --downscale 0.35 --fps 120 com.dts.freefireth; cmd game mode performance com.dts.freefiremax; cmd game set --downscale 0.35 --fps 120 com.dts.freefiremax") {
+                    panelLogTxt?.text = "🧱 Downscale 35% aplicado no FF!"
+                }
+            },
+            smallBtn("Tela 540p", false) {
+                runPanelShizuku("wm size 540x1200") { panelLogTxt?.text = "📐 Resolução 540p aplicada!" }
+            },
+            smallBtn("♻️ Normal", false) {
+                runPanelShizuku("cmd game set --downscale disable com.dts.freefireth; cmd game set --downscale disable com.dts.freefiremax; wm size reset") {
+                    panelLogTxt?.text = "♻️ Gráfico e Tela restaurados!"
+                }
+            }
+        ))
+
+        // SEÇÃO 3: VELOCIDADE TOUCH & DPI (X/Y RÁPIDO)
+        body.addView(secTitle("🚀 Touch Rápido & DPI"))
+        body.addView(rowOf(
+            smallBtn("DPI 480", false) { runPanelShizuku("wm density 480") { panelLogTxt?.text = "📏 DPI 480!" } },
+            smallBtn("DPI 600", true) { runPanelShizuku("wm density 600") { panelLogTxt?.text = "📏 DPI 600!" } },
+            smallBtn("DPI 720", false) { runPanelShizuku("wm density 720") { panelLogTxt?.text = "📏 DPI 720!" } },
+            smallBtn("Reset", false) { runPanelShizuku("wm density reset") { panelLogTxt?.text = "♻️ DPI padrão!" } }
+        ))
+        body.addView(rowOf(
+            smallBtn("Touch +4", false) { applyPointerSpeed(4) },
+            smallBtn("Touch +7 (Máx)", true) { applyPointerSpeed(7) },
+            smallBtn("Touch 0", false) { applyPointerSpeed(0) }
+        ))
+
+        // SEÇÃO 4: MIRA CUSTOMIZÁVEL NO MEIO
+        body.addView(secTitle("🎯 Mira Central Customizável"))
+        body.addView(rowOf(
+            smallBtn("Ligar/Desligar", true) { crosshairOn = !crosshairOn; syncCrosshair() },
+            smallBtn("● Ponto", false) { crosshairStyle = 0; crosshairOn = true; syncCrosshair() },
+            smallBtn("+ Cruz", false) { crosshairStyle = 1; crosshairOn = true; syncCrosshair() },
+            smallBtn("⊕ Alvo", false) { crosshairStyle = 2; crosshairOn = true; syncCrosshair() }
+        ))
+        body.addView(rowOf(
+            smallBtn("Laranja", false) { crosshairColor = Color.parseColor("#FF6B00"); crosshairOn = true; syncCrosshair() },
+            smallBtn("Vermelho", false) { crosshairColor = Color.parseColor("#FF2E2E"); crosshairOn = true; syncCrosshair() },
+            smallBtn("Verde", false) { crosshairColor = Color.parseColor("#00FF66"); crosshairOn = true; syncCrosshair() },
+            smallBtn("Ciano", false) { crosshairColor = Color.parseColor("#00E5FF"); crosshairOn = true; syncCrosshair() },
+            smallBtn("Branco", false) { crosshairColor = Color.WHITE; crosshairOn = true; syncCrosshair() }
+        ))
+        body.addView(rowOf(
+            smallBtn("Tam P", false) { crosshairSize = 0; crosshairOn = true; syncCrosshair() },
+            smallBtn("Tam M", false) { crosshairSize = 1; crosshairOn = true; syncCrosshair() },
+            smallBtn("Tam G", false) { crosshairSize = 2; crosshairOn = true; syncCrosshair() }
+        ))
+
+        scroll.addView(body)
+        card.addView(scroll)
+
+        panelLogTxt = TextView(this).apply {
+            text = if (ShizukuBridge.isReady()) "✅ Shizuku pronto!" else "⚠️ Shizuku desconectado (mira/relógio funcionam)"
+            textSize = 11f; setTextColor(Color.parseColor("#D8C7B8")); setPadding(0, 8, 0, 0)
+        }
+        card.addView(panelLogTxt)
+
         val p = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            (resources.displayMetrics.density * 155).toInt(),
-            overlayType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = (resources.displayMetrics.density * 48).toInt()
+            widthPx, maxH, overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.CENTER }
+
+        panelView = card
+        panelOpen = true
+        wm.addView(panelView, p)
+        updateHudText()
+    }
+
+    private fun applyPointerSpeed(speed: Int) {
+        if (Settings.System.canWrite(this)) {
+            runCatching { Settings.System.putInt(contentResolver, "pointer_speed", speed) }
         }
-        dragonBanner = banner
-        runCatching { wm.addView(dragonBanner, p) }
-        banner.startAnimation {
-            dragonBanner?.let { runCatching { wm.removeView(it) } }
-            dragonBanner = null
+        runPanelShizuku("settings put system pointer_speed $speed") {
+            panelLogTxt?.text = "⚡ Velocidade Touch ajustada para $speed!"
         }
     }
 
-    override fun onDestroy() {
-        running = false
-        super.onDestroy()
-        handler.removeCallbacks(detectorLoop)
-        Choreographer.getInstance().removeFrameCallback(fpsCallback)
-        hudView?.let { runCatching { wm.removeView(it) } }
-        dragonBanner?.let { runCatching { wm.removeView(it) } }
-        crosshairView?.let { runCatching { wm.removeView(it) } }
-    }
-}
-
-class DragonBannerView(context: Context, private val titleText: String) : View(context) {
-    private var animProgress = 0f
-    private var pulse = 0f
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 4f; color = Color.parseColor("#FF6B00")
-    }
-    private val dragonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL; color = Color.parseColor("#FF7A00")
-    }
-    private val flamePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE; textSize = 36f; typeface = Typeface.DEFAULT_BOLD
-    }
-    private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#FFBE73"); textSize = 24f; typeface = Typeface.DEFAULT_BOLD
-    }
-
-    fun startAnimation(onEnd: () -> Unit) {
-        val enter = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 650
-            interpolator = DecelerateInterpolator()
-            addUpdateListener { animProgress = it.animatedValue as Float; invalidate() }
+    private fun runPanelShizuku(cmd: String, onOk: () -> Unit) {
+        if (!ShizukuBridge.isReady()) {
+            panelLogTxt?.text = "❌ Conecte o Shizuku no app primeiro!"
+            return
         }
-        val glow = ValueAnimator.ofFloat(0f, 6.28f).apply {
-            duration = 3400
-            addUpdateListener { pulse = it.animatedValue as Float; invalidate() }
-        }
-        enter.start()
-        glow.start()
-        this@DragonBannerView.postDelayed({
-            ValueAnimator.ofFloat(1f, 0f).apply {
-                duration = 400
-                addUpdateListener { animProgress = it.animatedValue as Float; invalidate() }
-                start()
-            }
-            this@DragonBannerView.postDelayed({ onEnd() }, 420)
-        }, 3200)
+        ShizukuBridge.runAsync(cmd) { onOk() }
     }
 
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val w = width.toFloat(); val h = height.toFloat()
-        val pad = w * 0.05f
-        val shiftX = (1f - animProgress) * (-w)
-        canvas.save()
-        canvas.translate(shiftX, 0f)
-
-        val rect = RectF(pad, 14f, w - pad, h - 14f)
-        bgPaint.shader = LinearGradient(0f, 0f, w, h,
-            Color.parseColor("#F0140A04"), Color.parseColor("#F0080808"), Shader.TileMode.CLAMP)
-        canvas.drawRoundRect(rect, 34f, 34f, bgPaint)
-        canvas.drawRoundRect(rect, 34f, 34f, strokePaint)
-
-        val cx = pad + 88f
-        val cy = h / 2f
-        val wingFlap = sin(pulse * 4f) * 10f
-
-        for (i in 0..4) {
-            flamePaint.color = if (i % 2 == 0) Color.parseColor("#FF4500") else Color.parseColor("#FFB800")
-            val fx = cx + 48f + i * 16f + cos(pulse * 5f + i) * 5f
-            val fy = cy + sin(pulse * 6f + i) * 8f
-            canvas.drawCircle(fx, fy, 10f - i * 1.4f, flamePaint)
-        }
-
-        val path = Path().apply {
-            moveTo(cx - 45f, cy - 10f)
-            lineTo(cx - 65f, cy - 42f + wingFlap)
-            lineTo(cx - 18f, cy - 22f)
-            lineTo(cx - 5f, cy - 45f)
-            lineTo(cx + 10f, cy - 18f)
-            lineTo(cx + 46f, cy - 6f)
-            lineTo(cx + 22f, cy + 10f)
-            lineTo(cx + 38f, cy + 20f)
-            lineTo(cx - 8f, cy + 26f)
-            lineTo(cx - 55f, cy + 36f - wingFlap * 0.5f)
-            close()
-        }
-        canvas.drawPath(path, dragonPaint)
-
-        flamePaint.color = Color.WHITE
-        canvas.drawCircle(cx + 14f, cy - 6f, 4.5f, flamePaint)
-
-        textPaint.textSize = w * 0.043f
-        subPaint.textSize = w * 0.029f
-        canvas.drawText("ALL SENSI PRO", pad + 185f, cy - 6f, textPaint)
-        canvas.drawText(titleText, pad + 185f, cy + 30f, subPaint)
-        canvas.restore()
+    private fun secTitle(t: String) = TextView(this).apply {
+        text = t; textSize = 12f; setTextColor(Color.parseColor("#FF9500"))
+        typeface = Typeface.DEFAULT_BOLD; setPadding(0, 12, 0, 6)
     }
-}
+
+    private fun rowOf(vararg views: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        views.forEach { v ->
+            v.layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(4, 3, 4, 3) }
+            addView(v)
+        }
+    }
+
+    private fun smallBtn(label: String, primary: Boolean, onClick: () -> Unit) = TextView(this).apply {
+        text = label; textSize = 11f; gravity = Gravity.CENTER
+        setPadding(10, 14, 10, 14)
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(if (primary) Color.parseColor("#140700") else Color.parseColor("#FFE2C4"))
+        background = GradientDrawable().apply {
+            setColor(Color.parseColor(if (primary) "#FF6B00" else "#23150B"))
+            if (!primary) setStroke(2, Color.parseColor("#5C310C"))
+            cornerRadius = 18f
+        }
+        setOn
