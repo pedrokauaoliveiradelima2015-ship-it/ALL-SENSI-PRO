@@ -24,71 +24,21 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.system.exitProcess
 
-class ShizukuShellService : IShizukuEngine.Stub() {
-    override fun runCmd(command: String): String {
-        return try {
-            val p = Runtime.getRuntime().exec(arrayOf("sh", "-c", command))
-            val out = p.inputStream.bufferedReader().readText()
-            val err = p.errorStream.bufferedReader().readText()
-            p.waitFor()
-            if (out.isNotBlank()) out.trim() else err.trim()
-        } catch (e: Exception) {
-            "ERR: ${e.message}"
-        }
-    }
-
-    override fun destroy() {
-        exitProcess(0)
-    }
-}
-
 object ShizukuBridge {
     private var initialized = false
-    private var shellService: IShizukuEngine? = null
-    private lateinit var args: Shizuku.UserServiceArgs
-    private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val mainHandler = Handler(Looper.getMainLooper())
     var onStatusChange: (() -> Unit)? = null
-
-    private val conn = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            shellService = IShizukuEngine.Stub.asInterface(service)
-            mainHandler.post { onStatusChange?.invoke() }
-        }
-        override fun onServiceDisconnected(name: ComponentName?) {
-            shellService = null
-            mainHandler.post { onStatusChange?.invoke() }
-        }
-    }
-
-    private val binderListener = Shizuku.OnBinderReceivedListener {
-        if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-            Shizuku.bindUserService(args, conn)
-        }
-    }
-
-    private val permListener = Shizuku.OnRequestPermissionResultListener { code, res ->
-        if (code == 1001 && res == PackageManager.PERMISSION_GRANTED) {
-            Shizuku.bindUserService(args, conn)
-        }
-    }
 
     fun init() {
         if (initialized) return
         initialized = true
-        args = Shizuku.UserServiceArgs(
-            ComponentName(BuildConfig.APPLICATION_ID, ShizukuShellService::class.java.name)
-        ).daemon(false).processNameSuffix("shizuku_shell")
-            .debuggable(BuildConfig.DEBUG).version(BuildConfig.VERSION_CODE)
-        Shizuku.addBinderReceivedListenerSticky(binderListener)
-        Shizuku.addRequestPermissionResultListener(permListener)
-        if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-            Shizuku.bindUserService(args, conn)
+        if (Shizuku.pingBinder()) {
+            mainHandler.post { onStatusChange?.invoke() }
         }
     }
 
     fun isReady(): Boolean =
-        Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED && shellService != null
+        Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
 
     fun connectOrRequest(context: Context) {
         init()
@@ -99,16 +49,40 @@ object ShizukuBridge {
         if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
             Shizuku.requestPermission(1001)
         } else {
-            Shizuku.bindUserService(args, conn)
+            onStatusChange?.invoke()
             Toast.makeText(context, "Shizuku conectado!", Toast.LENGTH_SHORT).show()
         }
     }
 
     fun runAsync(cmd: String, onDone: (String) -> Unit) {
-        ioScope.launch {
-            val svc = shellService
-            val res = if (svc == null) "NO_SHIZUKU" else svc.runCmd(cmd)
-            mainHandler.post { onDone(res) }
+        try {
+            val shizukuClass = Class.forName("rikka.shizuku.Shizuku")
+            val newProcess = shizukuClass.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java
+            )
+            newProcess.isAccessible = true
+            val process = newProcess.invoke(
+                null,
+                arrayOf("sh", "-c", cmd),
+                null,
+                null
+            ) as? Process
+            if (process == null) {
+                mainHandler.post { onDone("ERR: newProcess retornou null") }
+                return
+            }
+            Thread {
+                val out = process.inputStream.bufferedReader().readText()
+                val err = process.errorStream.bufferedReader().readText()
+                process.waitFor()
+                val res = if (out.isNotBlank()) out.trim() else err.trim()
+                mainHandler.post { onDone(res) }
+            }.start()
+        } catch (e: Exception) {
+            mainHandler.post { onDone("ERR: ${e.message}") }
         }
     }
 }
