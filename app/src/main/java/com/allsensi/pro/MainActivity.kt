@@ -8,10 +8,8 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.*
 import android.provider.Settings
-import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.widget.*
@@ -21,7 +19,6 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
 import rikka.shizuku.Shizuku
 import kotlin.math.roundToInt
-import kotlin.random.Random
 
 class MainActivity : AppCompatActivity() {
 
@@ -51,20 +48,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gateMsg: TextView
     private lateinit var badgeStatus: TextView
     private lateinit var tabContainer: FrameLayout
-    private lateinit var touchLabView: TouchLabView
 
-    private var sysInfoText: TextView? = null
-    private var permStatusText: TextView? = null
-    private var shizukuLogText: TextView? = null
-    private var sensiResultText: TextView? = null
-    private var famousResultText: TextView? = null
+    internal lateinit var touchLabView: TouchLabView
+    internal var sysInfoText: TextView? = null
+    internal var permStatusText: TextView? = null
+    internal var shizukuLogText: TextView? = null
+    internal var sensiResultText: TextView? = null
+    internal var famousResultText: TextView? = null
 
-    private val userServiceArgs by lazy {
+    internal val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(ComponentName(BuildConfig.APPLICATION_ID, ShizukuShellService::class.java.name))
             .daemon(false).processNameSuffix("shizuku_shell").debuggable(BuildConfig.DEBUG).version(BuildConfig.VERSION_CODE)
     }
 
-    private val serviceConn = object : ServiceConnection {
+    internal val serviceConn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             shellService = IShizukuEngine.Stub.asInterface(service)
             runOnUiThread {
@@ -110,10 +107,8 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 99)
         }
-
         Shizuku.addBinderReceivedListenerSticky(binderListener)
         Shizuku.addRequestPermissionResultListener(permListener)
-
         buildUi()
         restoreKeyState()
     }
@@ -145,27 +140,17 @@ class MainActivity : AppCompatActivity() {
             keys10Segundos.contains(k) -> System.currentTimeMillis() + 10_000L
             else -> -1L
         }
-        if (exp == -1L) {
-            gateMsg.text = "❌ KEY inválida."
-            return
-        }
+        if (exp == -1L) { gateMsg.text = "❌ KEY inválida."; return }
         unlocked = true; expiryAt = exp
         prefs.edit().putLong("expiry_at", exp).apply()
-        gateMsg.text = ""
-        gateInput.setText("")
-        gateOverlay.visibility = View.GONE
-        updateBadge()
-        timerHandler.removeCallbacks(keyTick)
-        timerHandler.post(keyTick)
+        gateMsg.text = ""; gateInput.setText(""); gateOverlay.visibility = View.GONE
+        updateBadge(); timerHandler.removeCallbacks(keyTick); timerHandler.post(keyTick)
     }
 
     private fun lockApp(msg: String) {
-        unlocked = false; expiryAt = -1L
-        timerHandler.removeCallbacks(keyTick)
+        unlocked = false; expiryAt = -1L; timerHandler.removeCallbacks(keyTick)
         prefs.edit().remove("expiry_at").apply()
-        gateMsg.text = msg
-        gateOverlay.visibility = View.VISIBLE
-        updateBadge()
+        gateMsg.text = msg; gateOverlay.visibility = View.VISIBLE; updateBadge()
     }
 
     private fun updateBadge() {
@@ -176,9 +161,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun hasWriteSettings() = Settings.System.canWrite(this)
-    private fun hasOverlayPerm() = Settings.canDrawOverlays(this)
-    private fun hasUsageAccess(): Boolean {
+    internal fun hasWriteSettings() = Settings.System.canWrite(this)
+    internal fun hasOverlayPerm() = Settings.canDrawOverlays(this)
+    internal fun hasUsageAccess(): Boolean {
         val appOps = getSystemService(APP_OPS_SERVICE) as AppOpsManager
         val uid = android.os.Process.myUid()
         val mode = if (Build.VERSION.SDK_INT >= 29) {
@@ -189,19 +174,16 @@ class MainActivity : AppCompatActivity() {
         }
         return mode == AppOpsManager.MODE_ALLOWED
     }
-    private fun isShizukuReady() = Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED && shellService != null
+    internal fun isShizukuReady() = Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED && shellService != null
 
-    private fun refreshAllStatus() {
+    internal fun refreshAllStatus() {
         val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
-        val mi = ActivityManager.MemoryInfo()
-        am.getMemoryInfo(mi)
-        val freeMb = mi.availMem / (1024 * 1024)
-        val totalMb = mi.totalMem / (1024 * 1024)
+        val mi = ActivityManager.MemoryInfo(); am.getMemoryInfo(mi)
         val dm = resources.displayMetrics
         val hz = if (Build.VERSION.SDK_INT >= 30) display?.mode?.refreshRate ?: 60f else @Suppress("DEPRECATION") windowManager.defaultDisplay.refreshRate
         val temp = (registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
 
-        sysInfoText?.text = "RAM Livre: ${freeMb}MB / ${totalMb}MB\nResolução: ${dm.widthPixels}x${dm.heightPixels} • DPI: ${dm.densityDpi}\nTela: ${hz.roundToInt()}Hz • Bateria: %.1f°C".format(temp)
+        sysInfoText?.text = "RAM Livre: ${mi.availMem / 1048576}MB / ${mi.totalMem / 1048576}MB\nResolução: ${dm.widthPixels}x${dm.heightPixels} • DPI: ${dm.densityDpi}\nTela: ${hz.roundToInt()}Hz • Bateria: %.1f°C".format(temp)
         permStatusText?.text =
             "Modificar Sistema: ${if (hasWriteSettings()) "✅ OK" else "❌ Pendente"}\n" +
             "Sobrepor Apps (Dragão/HUD): ${if (hasOverlayPerm()) "✅ OK" else "❌ Pendente"}\n" +
@@ -209,10 +191,9 @@ class MainActivity : AppCompatActivity() {
             "Shizuku (Depuração): ${if (isShizukuReady()) "✅ Conectado" else "❌ Desconectado"}"
     }
 
-    private fun runShizuku(cmd: String, feedback: String) {
+    internal fun runShizuku(cmd: String, feedback: String) {
         scope.launch(Dispatchers.IO) {
-            val svc = shellService
-            if (svc == null) {
+            val svc = shellService ?: run {
                 runOnUiThread { shizukuLogText?.text = "❌ Conecte o Shizuku primeiro (Depuração sem Fio)." }
                 return@launch
             }
@@ -224,7 +205,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applyOneClickExtreme(downscale: Float, dpi: Int, globalLowRes: Boolean, pkg: String) {
+    internal fun applyOneClickExtreme(downscale: Float, dpi: Int, globalLowRes: Boolean, pkg: String) {
         if (hasWriteSettings()) {
             runCatching {
                 Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
@@ -232,7 +213,6 @@ class MainActivity : AppCompatActivity() {
                 Settings.System.putInt(contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, 1800_000)
             }
         }
-
         val s = downscale.coerceIn(0.30f, 1.0f)
         val cmds = buildString {
             append("cmd game mode performance $pkg; ")
@@ -246,16 +226,14 @@ class MainActivity : AppCompatActivity() {
             append("am kill-all; pm trim-caches 512M")
         }
         runShizuku(cmds, "Modo Extremo aplicado (Escala ${(s * 100).toInt()}%, DPI $dpi)")
-
         if (hasOverlayPerm()) {
             val i = Intent(this, DragonOverlayService::class.java).apply { action = DragonOverlayService.ACTION_TEST_DRAGON }
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
         }
     }
 
-    private fun launchFreeFire(pkg: String) {
-        val intent = packageManager.getLaunchIntentForPackage(pkg)
-        if (intent == null) {
+    internal fun launchFreeFire(pkg: String) {
+        val intent = packageManager.getLaunchIntentForPackage(pkg) ?: run {
             Toast.makeText(this, "Free Fire ($pkg) não encontrado neste aparelho.", Toast.LENGTH_LONG).show()
             return
         }
@@ -266,13 +244,12 @@ class MainActivity : AppCompatActivity() {
         startActivity(intent)
     }
 
-    private fun cardBg(borderHex: String = "#382210", bgHex: String = "#121212") = GradientDrawable().apply {
+    internal fun cardBg(borderHex: String = "#382210", bgHex: String = "#121212") = GradientDrawable().apply {
         setColor(Color.parseColor(bgHex)); setStroke(2, Color.parseColor(borderHex)); cornerRadius = 28f
     }
 
-    private fun btn(text: String, primary: Boolean = true, onClick: () -> Unit) = Button(this).apply {
-        this.text = text
-        isAllCaps = false
+    internal fun btn(text: String, primary: Boolean = true, onClick: () -> Unit) = Button(this).apply {
+        this.text = text; isAllCaps = false
         setTextColor(if (primary) Color.parseColor("#140700") else Color.parseColor("#FFD9B3"))
         typeface = Typeface.DEFAULT_BOLD
         background = GradientDrawable().apply {
@@ -284,20 +261,15 @@ class MainActivity : AppCompatActivity() {
         setOnClickListener { onClick() }
     }
 
-    private fun panel(title: String, builder: LinearLayout.() -> Unit) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(34, 30, 34, 30)
-        background = cardBg()
+    internal fun panel(title: String, builder: LinearLayout.() -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(34, 30, 34, 30); background = cardBg()
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 0, 0, 22) }
-        addView(TextView(context).apply {
-            text = title; textSize = 17f; setTextColor(Color.parseColor("#FF9500")); typeface = Typeface.DEFAULT_BOLD
-        })
+        addView(TextView(context).apply { text = title; textSize = 17f; setTextColor(Color.parseColor("#FF9500")); typeface = Typeface.DEFAULT_BOLD })
         builder()
     }
 
-    private fun labelTxt(t: String) = TextView(this).apply {
-        text = t; textSize = 13f; setTextColor(Color.parseColor("#D8C7B8"))
-        setPadding(0, 12, 0, 4)
+    internal fun labelTxt(t: String) = TextView(this).apply {
+        text = t; textSize = 13f; setTextColor(Color.parseColor("#D8C7B8")); setPadding(0, 12, 0, 4)
     }
 
     private fun buildUi() {
@@ -308,16 +280,15 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(32, 34, 32, 24); setBackgroundColor(Color.parseColor("#101010"))
         }
-        val titleTxt = TextView(this).apply {
+        header.addView(TextView(this).apply {
             text = "ALL SENSI PRO"; textSize = 20f; setTextColor(Color.parseColor("#FF6B00"))
-            typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-        }
+            typeface = Typeface.DEFAULT_BOLD; layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
         badgeStatus = TextView(this).apply {
             text = "🔒 Bloqueado"; setTextColor(Color.parseColor("#FFBE73")); textSize = 12f
             setPadding(24, 10, 24, 10); background = cardBg("#6B360B", "#1E1208")
         }
-        header.addView(titleTxt); header.addView(badgeStatus)
+        header.addView(badgeStatus)
         mainCol.addView(header)
 
         val navScroll = HorizontalScrollView(this).apply { setBackgroundColor(Color.parseColor("#0D0D0D")) }
@@ -332,10 +303,7 @@ class MainActivity : AppCompatActivity() {
             val b = Button(this).apply {
                 text = name; isAllCaps = false; textSize = 13f
                 setTextColor(if (idx == 0) Color.BLACK else Color.parseColor("#CCB9A8"))
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor(if (idx == 0) "#FF6B00" else "#181818"))
-                    cornerRadius = 22f
-                }
+                background = GradientDrawable().apply { setColor(Color.parseColor(if (idx == 0) "#FF6B00" else "#181818")); cornerRadius = 22f }
                 layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(6, 0, 6, 0) }
                 setOnClickListener {
                     views.forEachIndexed { i, v -> v.visibility = if (i == idx) View.VISIBLE else View.GONE }
@@ -348,93 +316,32 @@ class MainActivity : AppCompatActivity() {
             }
             navRow.addView(b)
         }
-        navScroll.addView(navRow)
-        mainCol.addView(navScroll)
-        mainCol.addView(tabContainer)
+        navScroll.addView(navRow); mainCol.addView(navScroll); mainCol.addView(tabContainer)
         rootFrame.addView(mainCol)
 
         gateOverlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
             setBackgroundColor(Color.parseColor("#F5070707")); setPadding(44, 44, 44, 44)
         }
-        val gateCard = panel("🔐 ALL SENSI PRO • ACESSO") {
+        gateOverlay.addView(panel("🔐 ALL SENSI PRO • ACESSO") {
             addView(labelTxt("Insira sua KEY (10s ou Infinita):"))
             gateInput = EditText(context).apply {
-                hint = "Ex.: SENSI-10S-K1A9"
-                setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
+                hint = "Ex.: SENSI-10S-K1A9"; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
                 setPadding(24, 24, 24, 24); background = cardBg("#593010", "#080808")
             }
             addView(gateInput)
             addView(btn("DESBLOQUEAR APP", true) { tryUnlock() })
             gateMsg = TextView(context).apply { setTextColor(Color.parseColor("#FDA4AF")); setPadding(0, 14, 0, 0) }
             addView(gateMsg)
-        }
-        gateOverlay.addView(gateCard)
+        })
         rootFrame.addView(gateOverlay)
         setContentView(rootFrame)
     }
 
-    private fun buildTurboTab(): View {
-        val scroll = ScrollView(this)
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 24, 24, 40) }
-
-        col.addView(panel("📊 Hardware Real do Celular") {
-            sysInfoText = labelTxt("Lendo...")
-            addView(sysInfoText)
-            addView(btn("🔄 Atualizar Leitura Real", false) { refreshAllStatus() })
-        })
-
-        col.addView(panel("🔓 Permissões Reais do Sistema") {
-            permStatusText = labelTxt("Verificando...")
-            addView(permStatusText)
-            addView(btn("1. Permitir Modificar Sistema", false) {
-                startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
-            })
-            addView(btn("2. Permitir Sobrepor Apps (Dragão)", false) {
-                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-            })
-            addView(btn("3. Permitir Acesso de Uso (Detectar FF)", false) {
-                startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-            })
-            addView(btn("4. Conectar Shizuku (Depuração)", true) {
-                if (!Shizuku.pingBinder()) {
-                    Toast.makeText(context, "Abra o app Shizuku e inicie a Depuração sem Fio!", Toast.LENGTH_LONG).show()
-                } else if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-                    Shizuku.requestPermission(1001)
-                } else {
-                    Shizuku.bindUserService(userServiceArgs, serviceConn)
-                }
-            })
-            addView(btn("⚙️ Abrir Opções do Desenvolvedor", false) {
-                runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
-                    .onFailure {
-                        Toast.makeText(context, "Toque 7x em Número da versão para ativar!", Toast.LENGTH_LONG).show()
-                        startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
-                    }
-            })
-        })
-
-        col.addView(panel("🧱 Gráfico Minecraft & Mod 1-Clique") {
-            val pkgSpin = Spinner(context).apply {
-                adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item,
-                    listOf("com.dts.freefireth", "com.dts.freefiremax"))
-            }
-            addView(labelTxt("Pacote do jogo:"))
-            addView(pkgSpin)
-
-            val scaleLbl = labelTxt("Escala 3D Minecraft: 0.40x (40%)")
-            addView(scaleLbl)
-            var scaleVal = 0.40f
-            addView(SeekBar(context).apply {
-                max = 70; progress = 10
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) {
-                        scaleVal = (30 + p) / 100f
-                        scaleLbl.text = "Escala 3D Minecraft: %.2fx (%d%%)".format(scaleVal, 30 + p)
-                    }
-                    override fun onStartTrackingTouch(s: SeekBar?) {}
-                    override fun onStopTrackingTouch(s: SeekBar?) {}
-                })
-            })
-
-            addView(labelTxt("DPI para aplicar (250 a 900)
+    override fun onDestroy() {
+        super.onDestroy(); timerHandler.removeCallbacks(keyTick); scope.cancel()
+        Shizuku.removeBinderReceivedListener(binderListener)
+        Shizuku.removeRequestPermissionResultListener(permListener)
+        runCatching { Shizuku.unbindUserService(userServiceArgs, serviceConn, true) }
+    }
+}
