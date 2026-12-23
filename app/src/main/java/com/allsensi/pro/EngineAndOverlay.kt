@@ -113,6 +113,46 @@ object ShizukuBridge {
     }
 }
 
+class CrosshairOverlayView(context: Context) : View(context) {
+    var style = 0
+    var color = Color.parseColor("#FF6B00")
+    var sizeLevel = 1
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color
+        strokeWidth = 4f
+        strokeCap = Paint.Cap.ROUND
+        style = Paint.Style.STROKE
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = when (sizeLevel) { 0 -> 10f; 2 -> 28f; else -> 18f }
+        paint.color = color
+        when (style) {
+            0 -> {
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(cx, cy, r * 0.35f, paint)
+            }
+            1 -> {
+                paint.style = Paint.Style.STROKE
+                canvas.drawLine(cx - r, cy, cx + r, cy, paint)
+                canvas.drawLine(cx, cy - r, cx, cy + r, paint)
+            }
+            2 -> {
+                paint.style = Paint.Style.STROKE
+                canvas.drawCircle(cx, cy, r * 0.6f, paint)
+                canvas.drawLine(cx - r, cy, cx - r * 0.3f, cy, paint)
+                canvas.drawLine(cx + r * 0.3f, cy, cx + r, cy, paint)
+                canvas.drawLine(cx, cy - r, cx, cy - r * 0.3f, paint)
+                canvas.drawLine(cx, cy + r * 0.3f, cx, cy + r, paint)
+            }
+        }
+    }
+}
+
 class DragonOverlayService : Service() {
 
     companion object {
@@ -128,9 +168,9 @@ class DragonOverlayService : Service() {
     private var crosshairView: CrosshairOverlayView? = null
 
     private var crosshairOn = false
-    private var crosshairStyle = 0 // 0=Ponto, 1=Cruz, 2=Tática
+    private var crosshairStyle = 0
     private var crosshairColor = Color.parseColor("#FF6B00")
-    private var crosshairSize = 1 // 0=P, 1=M, 2=G
+    private var crosshairSize = 1
 
     private val handler = Handler(Looper.getMainLooper())
     private var frameCount = 0
@@ -332,7 +372,6 @@ class DragonOverlayService : Service() {
             }
         }
 
-        // Cabeçalho do Painel
         val topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         topRow.addView(TextView(this).apply {
             text = "🐉 PAINEL IN-GAME"; textSize = 14f; setTextColor(Color.parseColor("#FF6B00"))
@@ -351,7 +390,6 @@ class DragonOverlayService : Service() {
         val scroll = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, 0, 1f) }
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        // SEÇÃO 1: OTIMIZAÇÃO AO VIVO
         body.addView(secTitle("⚡ Otimização & Memória"))
         body.addView(rowOf(
             smallBtn("🧹 Limpar RAM & Cache", true) {
@@ -364,7 +402,6 @@ class DragonOverlayService : Service() {
             smallBtn("🐉 Dragão", false) { showDragonEntrance("🐉 MODO DRAGÃO ATIVO") }
         ))
 
-        // SEÇÃO 2: GRÁFICO MINECRAFT & RESOLUÇÃO
         body.addView(secTitle("🧱 Gráfico Minecraft & Resolução"))
         body.addView(rowOf(
             smallBtn("Minecraft 0.35x", true) {
@@ -382,7 +419,6 @@ class DragonOverlayService : Service() {
             }
         ))
 
-        // SEÇÃO 3: VELOCIDADE TOUCH & DPI (X/Y RÁPIDO)
         body.addView(secTitle("🚀 Touch Rápido & DPI"))
         body.addView(rowOf(
             smallBtn("DPI 480", false) { runPanelShizuku("wm density 480") { panelLogTxt?.text = "📏 DPI 480!" } },
@@ -396,7 +432,6 @@ class DragonOverlayService : Service() {
             smallBtn("Touch 0", false) { applyPointerSpeed(0) }
         ))
 
-        // SEÇÃO 4: MIRA CUSTOMIZÁVEL NO MEIO
         body.addView(secTitle("🎯 Mira Central Customizável"))
         body.addView(rowOf(
             smallBtn("Ligar/Desligar", true) { crosshairOn = !crosshairOn; syncCrosshair() },
@@ -451,7 +486,7 @@ class DragonOverlayService : Service() {
             panelLogTxt?.text = "❌ Conecte o Shizuku no app primeiro!"
             return
         }
-        ShizukuBridge.runAsync(cmd) { onOk() }
+        ShizukuBridge.runAsyn        ShizukuBridge.runAsync(cmd) { onOk() }
     }
 
     private fun secTitle(t: String) = TextView(this).apply {
@@ -478,3 +513,76 @@ class DragonOverlayService : Service() {
             cornerRadius = 18f
         }
         setOnClickListener { onClick() }
+    }
+
+    private fun syncCrosshair() {
+        if (!crosshairOn) {
+            crosshairView?.let { runCatching { wm.removeView(it) } }
+            crosshairView = null
+            return
+        }
+        if (crosshairView == null) {
+            crosshairView = CrosshairOverlayView(this).apply {
+                style = crosshairStyle
+                color = crosshairColor
+                sizeLevel = crosshairSize
+            }
+            val lp = WindowManager.LayoutParams(
+                120, 120,
+                overlayType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply { gravity = Gravity.CENTER }
+            wm.addView(crosshairView, lp)
+        } else {
+            crosshairView?.apply {
+                style = crosshairStyle
+                color = crosshairColor
+                sizeLevel = crosshairSize
+                invalidate()
+            }
+        }
+    }
+
+    private fun showDragonEntrance(text: String) {
+        dragonBanner?.let { runCatching { wm.removeView(it) } }
+        val tv = TextView(this).apply {
+            this.text = text
+            textSize = 16f
+            setTextColor(Color.parseColor("#FF9500"))
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(40, 24, 40, 24)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EB0D0D0D"))
+                setStroke(4, Color.parseColor("#FF6B00"))
+                cornerRadius = 40f
+            }
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = 260 }
+        dragonBanner = tv
+        wm.addView(tv, lp)
+        handler.postDelayed({
+            runCatching { wm.removeView(tv) }
+            if (dragonBanner === tv) dragonBanner = null
+        }, 2200L)
+    }
+
+    override fun onDestroy() {
+        running = false
+        handler.removeCallbacksAndMessages(null)
+        runCatching { wm.removeView(hudView) }
+        runCatching { wm.removeView(panelView) }
+        runCatching { wm.removeView(dragonBanner) }
+        crosshairView?.let { runCatching { wm.removeView(it) } }
+        super.onDestroy()
+    }
+}
