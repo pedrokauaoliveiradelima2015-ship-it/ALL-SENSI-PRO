@@ -16,8 +16,6 @@ import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.*
-import rikka.shizuku.Shizuku
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
@@ -35,10 +33,7 @@ class MainActivity : AppCompatActivity() {
     // ========================================================
 
     private val prefs by lazy { getSharedPreferences("allsensi_pro_prefs", MODE_PRIVATE) }
-    private var shellService: IShizukuEngine? = null
-    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val timerHandler = Handler(Looper.getMainLooper())
-
     private var unlocked = false
     private var expiryAt = -1L
 
@@ -55,37 +50,6 @@ class MainActivity : AppCompatActivity() {
     internal var shizukuLogText: TextView? = null
     internal var sensiResultText: TextView? = null
     internal var famousResultText: TextView? = null
-
-    internal val userServiceArgs by lazy {
-        Shizuku.UserServiceArgs(ComponentName(BuildConfig.APPLICATION_ID, ShizukuShellService::class.java.name))
-            .daemon(false).processNameSuffix("shizuku_shell").debuggable(BuildConfig.DEBUG).version(BuildConfig.VERSION_CODE)
-    }
-
-    internal val serviceConn = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            shellService = IShizukuEngine.Stub.asInterface(service)
-            runOnUiThread {
-                shizukuLogText?.text = "✅ Shizuku conectado e pronto para modificar o sistema!"
-                refreshAllStatus()
-            }
-        }
-        override fun onServiceDisconnected(name: ComponentName?) {
-            shellService = null
-            runOnUiThread { refreshAllStatus() }
-        }
-    }
-
-    private val binderListener = Shizuku.OnBinderReceivedListener {
-        if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-            Shizuku.bindUserService(userServiceArgs, serviceConn)
-        }
-    }
-
-    private val permListener = Shizuku.OnRequestPermissionResultListener { code, res ->
-        if (code == 1001 && res == PackageManager.PERMISSION_GRANTED) {
-            Shizuku.bindUserService(userServiceArgs, serviceConn)
-        }
-    }
 
     private val keyTick = object : Runnable {
         override fun run() {
@@ -107,8 +71,8 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 99)
         }
-        Shizuku.addBinderReceivedListenerSticky(binderListener)
-        Shizuku.addRequestPermissionResultListener(permListener)
+        ShizukuBridge.init()
+        ShizukuBridge.onStatusChange = { refreshAllStatus() }
         buildUi()
         restoreKeyState()
     }
@@ -124,13 +88,9 @@ class MainActivity : AppCompatActivity() {
     private fun restoreKeyState() {
         val savedExp = prefs.getLong("expiry_at", -1L)
         if (savedExp == 0L || (savedExp > 0L && System.currentTimeMillis() < savedExp)) {
-            unlocked = true; expiryAt = savedExp
-            gateOverlay.visibility = View.GONE
-            updateBadge()
-            timerHandler.post(keyTick)
-        } else {
-            lockApp("")
-        }
+            unlocked = true; expiryAt = savedExp; gateOverlay.visibility = View.GONE
+            updateBadge(); timerHandler.post(keyTick)
+        } else lockApp("")
     }
 
     private fun tryUnlock() {
@@ -141,8 +101,7 @@ class MainActivity : AppCompatActivity() {
             else -> -1L
         }
         if (exp == -1L) { gateMsg.text = "❌ KEY inválida."; return }
-        unlocked = true; expiryAt = exp
-        prefs.edit().putLong("expiry_at", exp).apply()
+        unlocked = true; expiryAt = exp; prefs.edit().putLong("expiry_at", exp).apply()
         gateMsg.text = ""; gateInput.setText(""); gateOverlay.visibility = View.GONE
         updateBadge(); timerHandler.removeCallbacks(keyTick); timerHandler.post(keyTick)
     }
@@ -154,11 +113,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateBadge() {
-        badgeStatus.text = when {
-            !unlocked -> "🔒 Bloqueado"
-            expiryAt == 0L -> "♾️ Infinita"
-            else -> "⏱️ Ativa"
-        }
+        badgeStatus.text = when { !unlocked -> "🔒 Bloqueado"; expiryAt == 0L -> "♾️ Infinita"; else -> "⏱️ Ativa" }
     }
 
     internal fun hasWriteSettings() = Settings.System.canWrite(this)
@@ -168,13 +123,9 @@ class MainActivity : AppCompatActivity() {
         val uid = android.os.Process.myUid()
         val mode = if (Build.VERSION.SDK_INT >= 29) {
             appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, uid, packageName)
-        } else {
-            @Suppress("DEPRECATION")
-            appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, uid, packageName)
-        }
+        } else @Suppress("DEPRECATION") appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, uid, packageName)
         return mode == AppOpsManager.MODE_ALLOWED
     }
-    internal fun isShizukuReady() = Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED && shellService != null
 
     internal fun refreshAllStatus() {
         val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
@@ -186,19 +137,16 @@ class MainActivity : AppCompatActivity() {
         sysInfoText?.text = "RAM Livre: ${mi.availMem / 1048576}MB / ${mi.totalMem / 1048576}MB\nResolução: ${dm.widthPixels}x${dm.heightPixels} • DPI: ${dm.densityDpi}\nTela: ${hz.roundToInt()}Hz • Bateria: %.1f°C".format(temp)
         permStatusText?.text =
             "Modificar Sistema: ${if (hasWriteSettings()) "✅ OK" else "❌ Pendente"}\n" +
-            "Sobrepor Apps (Dragão/HUD): ${if (hasOverlayPerm()) "✅ OK" else "❌ Pendente"}\n" +
+            "Sobrepor Apps (Painel FF): ${if (hasOverlayPerm()) "✅ OK" else "❌ Pendente"}\n" +
             "Acesso de Uso (Detectar FF): ${if (hasUsageAccess()) "✅ OK" else "❌ Pendente"}\n" +
-            "Shizuku (Depuração): ${if (isShizukuReady()) "✅ Conectado" else "❌ Desconectado"}"
+            "Shizuku (Depuração): ${if (ShizukuBridge.isReady()) "✅ Conectado" else "❌ Desconectado"}"
     }
 
     internal fun runShizuku(cmd: String, feedback: String) {
-        scope.launch(Dispatchers.IO) {
-            val svc = shellService ?: run {
-                runOnUiThread { shizukuLogText?.text = "❌ Conecte o Shizuku primeiro (Depuração sem Fio)." }
-                return@launch
-            }
-            val out = svc.runCmd(cmd)
-            runOnUiThread {
+        ShizukuBridge.runAsync(cmd) { out ->
+            if (out == "NO_SHIZUKU") {
+                shizukuLogText?.text = "❌ Conecte o Shizuku primeiro (Depuração sem Fio)."
+            } else {
                 shizukuLogText?.text = "⚡ $feedback\n${if (out.isBlank()) "Comando executado." else out}"
                 refreshAllStatus()
             }
@@ -220,9 +168,10 @@ class MainActivity : AppCompatActivity() {
             append("device_config put game_overlay $pkg downscale=$s,fps=120; ")
             if (globalLowRes) append("wm size 540x1200; ")
             if (dpi in 250..900) append("wm density $dpi; ")
-            append("settings put global window_animation_scale 0.5; ")
-            append("settings put global transition_animation_scale 0.5; ")
-            append("settings put global animator_duration_scale 0.5; ")
+            append("settings put global window_animation_scale 0.0; ")
+            append("settings put global transition_animation_scale 0.0; ")
+            append("settings put global animator_duration_scale 0.0; ")
+            append("settings put global disable_window_blurs 1; ")
             append("am kill-all; pm trim-caches 512M")
         }
         runShizuku(cmds, "Modo Extremo aplicado (Escala ${(s * 100).toInt()}%, DPI $dpi)")
@@ -234,8 +183,7 @@ class MainActivity : AppCompatActivity() {
 
     internal fun launchFreeFire(pkg: String) {
         val intent = packageManager.getLaunchIntentForPackage(pkg) ?: run {
-            Toast.makeText(this, "Free Fire ($pkg) não encontrado neste aparelho.", Toast.LENGTH_LONG).show()
-            return
+            Toast.makeText(this, "Free Fire ($pkg) não encontrado neste aparelho.", Toast.LENGTH_LONG).show(); return
         }
         if (hasOverlayPerm()) {
             val i = Intent(this, DragonOverlayService::class.java).apply { action = DragonOverlayService.ACTION_TEST_DRAGON }
@@ -254,8 +202,7 @@ class MainActivity : AppCompatActivity() {
         typeface = Typeface.DEFAULT_BOLD
         background = GradientDrawable().apply {
             setColor(Color.parseColor(if (primary) "#FF6B00" else "#24160C"))
-            if (!primary) setStroke(2, Color.parseColor("#6B3810"))
-            cornerRadius = 24f
+            if (!primary) setStroke(2, Color.parseColor("#6B3810")); cornerRadius = 24f
         }
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 10, 0, 6) }
         setOnClickListener { onClick() }
@@ -288,8 +235,7 @@ class MainActivity : AppCompatActivity() {
             text = "🔒 Bloqueado"; setTextColor(Color.parseColor("#FFBE73")); textSize = 12f
             setPadding(24, 10, 24, 10); background = cardBg("#6B360B", "#1E1208")
         }
-        header.addView(badgeStatus)
-        mainCol.addView(header)
+        header.addView(badgeStatus); mainCol.addView(header)
 
         val navScroll = HorizontalScrollView(this).apply { setBackgroundColor(Color.parseColor("#0D0D0D")) }
         val navRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(18, 14, 18, 14) }
@@ -329,19 +275,15 @@ class MainActivity : AppCompatActivity() {
                 hint = "Ex.: SENSI-10S-K1A9"; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
                 setPadding(24, 24, 24, 24); background = cardBg("#593010", "#080808")
             }
-            addView(gateInput)
-            addView(btn("DESBLOQUEAR APP", true) { tryUnlock() })
+            addView(gateInput); addView(btn("DESBLOQUEAR APP", true) { tryUnlock() })
             gateMsg = TextView(context).apply { setTextColor(Color.parseColor("#FDA4AF")); setPadding(0, 14, 0, 0) }
             addView(gateMsg)
         })
-        rootFrame.addView(gateOverlay)
-        setContentView(rootFrame)
+        rootFrame.addView(gateOverlay); setContentView(rootFrame)
     }
 
     override fun onDestroy() {
-        super.onDestroy(); timerHandler.removeCallbacks(keyTick); scope.cancel()
-        Shizuku.removeBinderReceivedListener(binderListener)
-        Shizuku.removeRequestPermissionResultListener(permListener)
-        runCatching { Shizuku.unbindUserService(userServiceArgs, serviceConn, true) }
+        super.onDestroy(); timerHandler.removeCallbacks(keyTick)
+        ShizukuBridge.onStatusChange = null
     }
 }
