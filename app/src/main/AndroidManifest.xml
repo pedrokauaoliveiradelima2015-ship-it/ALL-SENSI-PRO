@@ -38,6 +38,11 @@
                 android:value="Game HUD and Free Fire detector" />
         </service>
 
+        <service
+            android:name=".ShizukuShellService"
+            android:exported="false"
+            android:enabled="true" />
+
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
