@@ -64,20 +64,17 @@ object ShizukuBridge {
                 String::class.java
             )
             newProcess.isAccessible = true
-            val process = newProcess.invoke(
+            val remoteProcess = newProcess.invoke(
                 null,
                 arrayOf("sh", "-c", cmd),
                 null,
                 null
-            ) as? Process
-            if (process == null) {
-                mainHandler.post { onDone("ERR: newProcess retornou null") }
-                return
-            }
+            ) as rikka.shizuku.ShizukuRemoteProcess
+
             Thread {
-                val out = process.inputStream.bufferedReader().readText()
-                val err = process.errorStream.bufferedReader().readText()
-                process.waitFor()
+                val out = remoteProcess.inputStream.bufferedReader().readText()
+                val err = remoteProcess.errorStream.bufferedReader().readText()
+                remoteProcess.waitFor()
                 val res = if (out.isNotBlank()) out.trim() else err.trim()
                 mainHandler.post { onDone(res) }
             }.start()
